@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Pencil, Eraser, Undo2, Trash2, Download, Shuffle } from 'lucide-react';
+import { Pencil, Eraser, Undo2, Trash2, Download, Shuffle, Lightbulb } from 'lucide-react';
 import { CONCEPTS, Concept } from '../data/concepts';
 
 const BackgroundShapes = () => (
@@ -63,6 +63,7 @@ export default function Home() {
   const [canUndo, setCanUndo] = useState(false);
   const [hasDrawn, setHasDrawn] = useState(false);
   const [showModal, setShowModal] = useState(false);
+  const [showHint, setShowHint] = useState(false);
 
   // Keep a mutable ref of the drawing configuration for event listeners
   const configRef = useRef({ color, lineWidth, tool, isDrawing: false });
@@ -262,6 +263,7 @@ export default function Home() {
     setCanUndo(false);
     setHasDrawn(false);
     setShowModal(false);
+    setShowHint(false);
   };
 
   return (
@@ -326,6 +328,16 @@ export default function Home() {
               </button>
             </div>
 
+            {/* Hint Button */}
+            <button
+              onClick={() => setShowHint(v => !v)}
+              className={`flex items-center gap-2 px-4 py-3 rounded-xl border-2 font-bold transition-all ${showHint ? 'bg-yellow-100 border-yellow-300 text-yellow-700 shadow-inner' : 'bg-gray-50 border-gray-100 text-gray-500 hover:bg-yellow-50 hover:border-yellow-200 hover:text-yellow-600'}`}
+              aria-label="힌트 보기"
+            >
+              <Lightbulb className="w-5 h-5" />
+              <span className="text-sm">{showHint ? '힌트 숨기기' : '힌트 보기'}</span>
+            </button>
+
             <div className="w-px h-10 bg-gray-200 hidden sm:block"></div>
 
             {/* Colors */}
@@ -367,6 +379,40 @@ export default function Home() {
               ref={canvasRef} 
               className="absolute inset-0 w-full h-full touch-none cursor-crosshair"
             />
+
+            {/* Hint Overlay */}
+            <AnimatePresence>
+              {showHint && (
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.92 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.92 }}
+                  transition={{ duration: 0.25, ease: 'easeOut' }}
+                  className="absolute inset-0 flex items-center justify-center pointer-events-none"
+                >
+                  {/* Semi-transparent hint card in bottom-right corner */}
+                  <div className="absolute bottom-4 right-4 pointer-events-auto">
+                    <div className="relative bg-white/85 backdrop-blur-md rounded-3xl shadow-2xl border-2 border-yellow-200 p-3 w-44 sm:w-52">
+                      <div className="flex items-center gap-1.5 mb-2">
+                        <Lightbulb className="w-4 h-4 text-yellow-500 shrink-0" />
+                        <span className="text-xs font-bold text-yellow-700">힌트 예시</span>
+                        <button
+                          onClick={() => setShowHint(false)}
+                          className="ml-auto text-gray-400 hover:text-gray-600 text-lg leading-none"
+                          aria-label="힌트 닫기"
+                        >
+                          ×
+                        </button>
+                      </div>
+                      <div
+                        className="w-full aspect-square"
+                        dangerouslySetInnerHTML={{ __html: currentConcept.hint }}
+                      />
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           {/* Lower Actions */}
