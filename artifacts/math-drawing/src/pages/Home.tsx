@@ -1,8 +1,36 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Pencil, Eraser, Undo2, Trash2, Download, Shuffle, Lightbulb } from 'lucide-react';
+import { Pencil, Eraser, Undo2, Trash2, Download, Shuffle, Lightbulb, Images, X, CheckCircle2 } from 'lucide-react';
 import { CONCEPTS, Concept } from '../data/concepts';
 
+// ─── Types ────────────────────────────────────────────────────────────────────
+interface SavedDrawing {
+  id: string;
+  word: string;
+  dataUrl: string;
+  savedAt: number;
+}
+
+const GALLERY_KEY = 'math-drawing-gallery';
+
+function loadGallery(): SavedDrawing[] {
+  try {
+    const raw = localStorage.getItem(GALLERY_KEY);
+    return raw ? (JSON.parse(raw) as SavedDrawing[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistGallery(drawings: SavedDrawing[]) {
+  try {
+    localStorage.setItem(GALLERY_KEY, JSON.stringify(drawings));
+  } catch {
+    // localStorage quota exceeded or unavailable – silently ignore
+  }
+}
+
+// ─── Background ───────────────────────────────────────────────────────────────
 const BackgroundShapes = () => (
   <div className="fixed inset-0 overflow-hidden pointer-events-none -z-10">
     <div className="absolute top-10 left-10 w-32 h-32 bg-blue-200/40 rounded-full blur-xl" />
@@ -65,6 +93,11 @@ export default function Home() {
   const [showModal, setShowModal] = useState(false);
   const [showHint, setShowHint] = useState(false);
 
+  // Gallery state
+  const [savedDrawings, setSavedDrawings] = useState<SavedDrawing[]>(loadGallery);
+  const [saveToast, setSaveToast] = useState(false);
+  const [lightboxDrawing, setLightboxDrawing] = useState<SavedDrawing | null>(null);
+
   // Keep a mutable ref of the drawing configuration for event listeners
   const configRef = useRef({ color, lineWidth, tool, isDrawing: false });
   useEffect(() => {
@@ -98,7 +131,6 @@ export default function Home() {
     };
     
     window.addEventListener('resize', handleResize);
-    // Allow DOM to settle before getting container dimensions
     setTimeout(handleResize, 50);
     
     return () => window.removeEventListener('resize', handleResize);
@@ -138,7 +170,6 @@ export default function Home() {
       ctx.beginPath();
       ctx.moveTo(coords.x, coords.y);
       
-      // Draw a dot immediately for taps
       ctx.strokeStyle = configRef.current.tool === 'eraser' ? '#ffffff' : configRef.current.color;
       ctx.lineWidth = configRef.current.lineWidth;
       ctx.lineCap = 'round';
@@ -224,9 +255,33 @@ export default function Home() {
     }
   };
 
-  const savePNG = () => {
+  // Generate a downscaled thumbnail dataUrl for gallery storage
+  const makeThumbnail = useCallback((sourceCanvas: HTMLCanvasElement): string => {
+    const THUMB_SIZE = 400;
+    const offscreen = document.createElement('canvas');
+    offscreen.width = THUMB_SIZE;
+    offscreen.height = THUMB_SIZE;
+    const ctx = offscreen.getContext('2d');
+    if (!ctx) return sourceCanvas.toDataURL('image/png');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, THUMB_SIZE, THUMB_SIZE);
+    // Fit the source canvas inside the square thumbnail
+    const srcW = sourceCanvas.width;
+    const srcH = sourceCanvas.height;
+    const scale = Math.min(THUMB_SIZE / srcW, THUMB_SIZE / srcH);
+    const dw = srcW * scale;
+    const dh = srcH * scale;
+    const dx = (THUMB_SIZE - dw) / 2;
+    const dy = (THUMB_SIZE - dh) / 2;
+    ctx.drawImage(sourceCanvas, dx, dy, dw, dh);
+    return offscreen.toDataURL('image/jpeg', 0.85);
+  }, []);
+
+  const savePNG = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+
+    // Download the full-resolution PNG
     const dataUrl = canvas.toDataURL('image/png');
     const a = document.createElement('a');
     a.href = dataUrl;
@@ -235,7 +290,35 @@ export default function Home() {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-  };
+
+    // Save thumbnail to gallery
+    const thumbnail = makeThumbnail(canvas);
+    const newDrawing: SavedDrawing = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      word: currentConcept.word,
+      dataUrl: thumbnail,
+      savedAt: Date.now(),
+    };
+
+    setSavedDrawings(prev => {
+      const updated = [newDrawing, ...prev];
+      persistGallery(updated);
+      return updated;
+    });
+
+    // Show save toast
+    setSaveToast(true);
+    setTimeout(() => setSaveToast(false), 2200);
+  }, [currentConcept, makeThumbnail]);
+
+  const deleteDrawing = useCallback((id: string) => {
+    setSavedDrawings(prev => {
+      const updated = prev.filter(d => d.id !== id);
+      persistGallery(updated);
+      return updated;
+    });
+    setLightboxDrawing(prev => (prev?.id === id ? null : prev));
+  }, []);
 
   const getRandomConcept = () => {
     const others = CONCEPTS.filter(c => c.word !== currentConcept.word);
@@ -390,7 +473,6 @@ export default function Home() {
                   transition={{ duration: 0.25, ease: 'easeOut' }}
                   className="absolute inset-0 flex items-center justify-center pointer-events-none"
                 >
-                  {/* Semi-transparent hint card in bottom-right corner */}
                   <div className="absolute bottom-4 right-4 pointer-events-auto">
                     <div className="relative bg-white/85 backdrop-blur-md rounded-3xl shadow-2xl border-2 border-yellow-200 p-3 w-44 sm:w-52">
                       <div className="flex items-center gap-1.5 mb-2">
@@ -455,9 +537,152 @@ export default function Home() {
             <span>다른 개념어 보기</span>
           </button>
         </div>
+
+        {/* ── Gallery Section ───────────────────────────────────────────── */}
+        <AnimatePresence>
+          {savedDrawings.length > 0 && (
+            <motion.section
+              initial={{ opacity: 0, y: 30 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 30 }}
+              transition={{ duration: 0.5, type: 'spring', bounce: 0.3 }}
+              className="mt-8 mb-6 shrink-0"
+            >
+              {/* Section header */}
+              <div className="flex items-center gap-3 mb-5">
+                <div className="flex items-center gap-2 px-4 py-2 bg-purple-100 text-purple-600 rounded-full font-bold text-sm shadow-sm">
+                  <Images className="w-4 h-4" />
+                  <span>내 그림 갤러리</span>
+                </div>
+                <span className="text-sm text-gray-400 font-medium">{savedDrawings.length}점</span>
+              </div>
+
+              {/* Horizontal scroll grid */}
+              <div className="overflow-x-auto pb-3 -mx-1 px-1">
+                <div className="flex gap-4" style={{ width: 'max-content' }}>
+                  {savedDrawings.map((drawing, i) => (
+                    <motion.div
+                      key={drawing.id}
+                      initial={{ opacity: 0, scale: 0.85 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={{ duration: 0.3, delay: i === 0 ? 0.1 : 0 }}
+                      className="group relative flex-shrink-0 cursor-pointer"
+                      onClick={() => setLightboxDrawing(drawing)}
+                    >
+                      <div className="w-36 sm:w-44 bg-white rounded-2xl shadow-md border-2 border-white overflow-hidden hover:shadow-xl hover:border-purple-200 hover:-translate-y-1 transition-all duration-200">
+                        <div className="w-full aspect-square overflow-hidden bg-gray-50">
+                          <img
+                            src={drawing.dataUrl}
+                            alt={drawing.word}
+                            className="w-full h-full object-cover"
+                            draggable={false}
+                          />
+                        </div>
+                        <div className="px-3 py-2 text-center">
+                          <p className="text-sm font-black text-gray-800 truncate">{drawing.word}</p>
+                          <p className="text-[11px] text-gray-400 font-medium">
+                            {new Date(drawing.savedAt).toLocaleDateString('ko-KR', { month: 'short', day: 'numeric' })}
+                          </p>
+                        </div>
+                      </div>
+                    </motion.div>
+                  ))}
+                </div>
+              </div>
+            </motion.section>
+          )}
+        </AnimatePresence>
       </main>
       
-      {/* Custom Confirmation Modal */}
+      {/* ── Save Toast ───────────────────────────────────────────────────── */}
+      <AnimatePresence>
+        {saveToast && (
+          <motion.div
+            initial={{ opacity: 0, y: 20, scale: 0.9 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 10, scale: 0.9 }}
+            transition={{ duration: 0.25 }}
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-6 py-4 bg-gray-900 text-white rounded-2xl shadow-2xl font-bold text-sm"
+          >
+            <CheckCircle2 className="w-5 h-5 text-green-400 shrink-0" />
+            <span>그림이 저장되고 갤러리에 추가됐어요!</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ── Lightbox Modal ───────────────────────────────────────────────── */}
+      <AnimatePresence>
+        {lightboxDrawing && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+              onClick={() => setLightboxDrawing(null)}
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.88, y: 24 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.88, y: 24 }}
+              transition={{ duration: 0.3, type: 'spring', bounce: 0.3 }}
+              className="relative bg-white rounded-[2rem] overflow-hidden shadow-2xl border-4 border-purple-100 z-10 max-w-lg w-full"
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+                <div>
+                  <p className="text-2xl font-black text-gray-900">{lightboxDrawing.word}</p>
+                  <p className="text-sm text-gray-400 font-medium">
+                    {new Date(lightboxDrawing.savedAt).toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' })}
+                  </p>
+                </div>
+                <button
+                  onClick={() => setLightboxDrawing(null)}
+                  className="p-2 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors"
+                  aria-label="닫기"
+                >
+                  <X className="w-6 h-6" />
+                </button>
+              </div>
+
+              {/* Image */}
+              <div className="bg-gray-50 p-4">
+                <img
+                  src={lightboxDrawing.dataUrl}
+                  alt={lightboxDrawing.word}
+                  className="w-full rounded-xl object-contain max-h-[60vh]"
+                  draggable={false}
+                />
+              </div>
+
+              {/* Footer */}
+              <div className="px-6 py-4 flex justify-between items-center gap-4">
+                <button
+                  onClick={() => deleteDrawing(lightboxDrawing.id)}
+                  className="flex items-center gap-2 px-4 py-3 rounded-xl text-red-500 bg-red-50 hover:bg-red-100 font-bold text-sm transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>삭제하기</span>
+                </button>
+                <button
+                  onClick={() => {
+                    const a = document.createElement('a');
+                    a.href = lightboxDrawing.dataUrl;
+                    a.download = `${lightboxDrawing.word}_gallery.jpg`;
+                    a.click();
+                  }}
+                  className="flex items-center gap-2 px-5 py-3 rounded-xl bg-[#42BDEB] text-white font-bold text-sm shadow hover:bg-[#31A9D7] transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>다운로드</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* ── Switch Concept Confirmation Modal ───────────────────────────── */}
       <AnimatePresence>
         {showModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
