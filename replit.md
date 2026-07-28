@@ -1,6 +1,6 @@
-# [Project name]
+# 그림으로 배우는 수학 개념어
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+학생이 수학 개념어를 보고 HTML Canvas에 자유롭게 그림을 그리며 학습하는 교육용 웹앱.
 
 ## Run & Operate
 
