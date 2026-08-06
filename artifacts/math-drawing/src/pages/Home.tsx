@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Pencil, Eraser, Undo2, Trash2, Download, Shuffle, Lightbulb, Images, X, CheckCircle2 } from 'lucide-react';
+import { Pencil, Eraser, Undo2, Trash2, Download, Shuffle, Lightbulb, Images, X, CheckCircle2, Sparkles, RotateCcw } from 'lucide-react';
 import { CONCEPTS, Concept } from '../data/concepts';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -10,6 +10,17 @@ interface SavedDrawing {
   dataUrl: string;
   savedAt: number;
 }
+
+type FeedbackVerdict = 'good' | 'hint' | 'unclear';
+interface FeedbackResult {
+  verdict: FeedbackVerdict;
+  message: string;
+}
+type FeedbackState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'done'; result: FeedbackResult }
+  | { status: 'error' };
 
 const GALLERY_KEY = 'math-drawing-gallery';
 
@@ -75,6 +86,31 @@ const LINE_WIDTHS = [
   { value: 12, label: '굵게' }
 ];
 
+// ─── Feedback verdict config ──────────────────────────────────────────────────
+const VERDICT_CONFIG: Record<FeedbackVerdict, { emoji: string; color: string; bgColor: string; borderColor: string; label: string }> = {
+  good: {
+    emoji: '🎉',
+    color: 'text-green-700',
+    bgColor: 'bg-green-50',
+    borderColor: 'border-green-200',
+    label: '잘 그렸어요!',
+  },
+  hint: {
+    emoji: '💡',
+    color: 'text-amber-700',
+    bgColor: 'bg-amber-50',
+    borderColor: 'border-amber-200',
+    label: '조금 더 표현해 봐요!',
+  },
+  unclear: {
+    emoji: '✏️',
+    color: 'text-blue-700',
+    bgColor: 'bg-blue-50',
+    borderColor: 'border-blue-200',
+    label: '다시 그려볼까요?',
+  },
+};
+
 export default function Home() {
   const [currentConcept, setCurrentConcept] = useState<Concept>(() => {
     return CONCEPTS[Math.floor(Math.random() * CONCEPTS.length)];
@@ -97,6 +133,10 @@ export default function Home() {
   const [savedDrawings, setSavedDrawings] = useState<SavedDrawing[]>(loadGallery);
   const [saveToast, setSaveToast] = useState(false);
   const [lightboxDrawing, setLightboxDrawing] = useState<SavedDrawing | null>(null);
+
+  // AI Feedback state
+  const [feedbackState, setFeedbackState] = useState<FeedbackState>({ status: 'idle' });
+  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
 
   // Keep a mutable ref of the drawing configuration for event listeners
   const configRef = useRef({ color, lineWidth, tool, isDrawing: false });
@@ -347,6 +387,62 @@ export default function Home() {
     setHasDrawn(false);
     setShowModal(false);
     setShowHint(false);
+    setFeedbackState({ status: 'idle' });
+  };
+
+  // ── AI Feedback ───────────────────────────────────────────────────────────
+  const handleAnalyze = useCallback(async () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    setFeedbackState({ status: 'loading' });
+    setShowFeedbackModal(true);
+
+    try {
+      // Encode canvas as JPEG for smaller payload (max 512px wide)
+      const MAX_SIZE = 512;
+      const offscreen = document.createElement('canvas');
+      const srcW = canvas.width;
+      const srcH = canvas.height;
+      const scale = Math.min(MAX_SIZE / srcW, MAX_SIZE / srcH, 1);
+      offscreen.width = Math.round(srcW * scale);
+      offscreen.height = Math.round(srcH * scale);
+      const ctx = offscreen.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, offscreen.width, offscreen.height);
+        ctx.drawImage(canvas, 0, 0, offscreen.width, offscreen.height);
+      }
+      const imageBase64 = offscreen.toDataURL('image/jpeg', 0.82);
+
+      const apiBase = import.meta.env.BASE_URL
+        ? import.meta.env.BASE_URL.replace(/\/$/, '').replace(/\/[^/]*$/, '')
+        : '';
+
+      const response = await fetch(`${apiBase}/api/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64,
+          word: currentConcept.word,
+          description: currentConcept.description,
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+      const result = (await response.json()) as FeedbackResult;
+      setFeedbackState({ status: 'done', result });
+    } catch {
+      setFeedbackState({ status: 'error' });
+    }
+  }, [currentConcept]);
+
+  const closeFeedback = () => {
+    setShowFeedbackModal(false);
+    // Reset after animation
+    setTimeout(() => setFeedbackState({ status: 'idle' }), 300);
   };
 
   return (
@@ -517,13 +613,27 @@ export default function Home() {
               </button>
             </div>
             
-            <button 
-              onClick={savePNG}
-              className="flex items-center gap-2 px-6 py-3 sm:px-8 sm:py-4 rounded-2xl bg-[#42BDEB] text-white shadow-lg shadow-blue-200 hover:bg-[#31A9D7] font-bold text-lg transition-all hover:scale-105 active:scale-95"
-            >
-              <Download className="w-6 h-6" />
-              <span>그림 저장하기</span>
-            </button>
+            <div className="flex gap-3 flex-wrap justify-end">
+              <button 
+                onClick={savePNG}
+                className="flex items-center gap-2 px-6 py-3 sm:px-8 sm:py-4 rounded-2xl bg-[#42BDEB] text-white shadow-lg shadow-blue-200 hover:bg-[#31A9D7] font-bold text-lg transition-all hover:scale-105 active:scale-95"
+              >
+                <Download className="w-6 h-6" />
+                <span>그림 저장하기</span>
+              </button>
+
+              {/* ── 다 그렸어요 button ── */}
+              <motion.button
+                onClick={handleAnalyze}
+                disabled={!hasDrawn || feedbackState.status === 'loading'}
+                whileHover={hasDrawn ? { scale: 1.05 } : {}}
+                whileTap={hasDrawn ? { scale: 0.95 } : {}}
+                className="flex items-center gap-2 px-6 py-3 sm:px-8 sm:py-4 rounded-2xl bg-gradient-to-r from-violet-500 to-purple-600 text-white shadow-lg shadow-purple-200 hover:from-violet-600 hover:to-purple-700 font-bold text-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Sparkles className="w-6 h-6" />
+                <span>다 그렸어요!</span>
+              </motion.button>
+            </div>
           </div>
         </div>
 
@@ -607,6 +717,136 @@ export default function Home() {
             <CheckCircle2 className="w-5 h-5 text-green-400 shrink-0" />
             <span>그림이 저장되고 갤러리에 추가됐어요!</span>
           </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ── AI Feedback Modal ─────────────────────────────────────────────── */}
+      <AnimatePresence>
+        {showFeedbackModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+              onClick={feedbackState.status === 'loading' ? undefined : closeFeedback}
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.88, y: 28 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.88, y: 28 }}
+              transition={{ duration: 0.35, type: 'spring', bounce: 0.35 }}
+              className="relative bg-white rounded-[2rem] overflow-hidden shadow-2xl border-4 border-purple-100 z-10 max-w-sm w-full"
+            >
+              {/* Loading state */}
+              {feedbackState.status === 'loading' && (
+                <div className="px-8 py-10 flex flex-col items-center gap-6">
+                  <div className="relative">
+                    <motion.div
+                      animate={{ rotate: 360 }}
+                      transition={{ duration: 1.2, repeat: Infinity, ease: 'linear' }}
+                      className="w-16 h-16 rounded-full border-4 border-purple-200 border-t-purple-500"
+                    />
+                    <Sparkles className="absolute inset-0 m-auto w-7 h-7 text-purple-400" />
+                  </div>
+                  <div className="text-center">
+                    <p className="text-xl font-black text-gray-800 mb-2">AI가 그림을 보고 있어요</p>
+                    <p className="text-sm text-gray-400 font-medium">잠깐만 기다려 주세요! ✨</p>
+                  </div>
+                </div>
+              )}
+
+              {/* Result state */}
+              {feedbackState.status === 'done' && (() => {
+                const cfg = VERDICT_CONFIG[feedbackState.result.verdict];
+                return (
+                  <div className="flex flex-col">
+                    {/* Header strip */}
+                    <div className={`px-8 pt-8 pb-6 ${cfg.bgColor}`}>
+                      <button
+                        onClick={closeFeedback}
+                        className="absolute top-4 right-4 p-2 rounded-xl text-gray-400 hover:text-gray-600 hover:bg-white/60 transition-colors"
+                        aria-label="닫기"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                      <motion.div
+                        initial={{ scale: 0.5, opacity: 0 }}
+                        animate={{ scale: 1, opacity: 1 }}
+                        transition={{ delay: 0.1, type: 'spring', bounce: 0.5 }}
+                        className="text-5xl text-center mb-3"
+                      >
+                        {cfg.emoji}
+                      </motion.div>
+                      <motion.p
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ delay: 0.2 }}
+                        className={`text-xl font-black text-center ${cfg.color}`}
+                      >
+                        {cfg.label}
+                      </motion.p>
+                    </div>
+
+                    {/* Message */}
+                    <div className="px-8 py-6">
+                      <motion.p
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ delay: 0.3 }}
+                        className="text-base text-gray-700 font-medium leading-relaxed text-center break-keep"
+                      >
+                        {feedbackState.result.message}
+                      </motion.p>
+                    </div>
+
+                    {/* Actions */}
+                    <div className="px-8 pb-8 flex gap-3">
+                      <button
+                        onClick={closeFeedback}
+                        className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        계속 그리기
+                      </button>
+                      <button
+                        onClick={() => { closeFeedback(); setTimeout(handleNextConcept, 300); }}
+                        className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm bg-[#FFA61F] text-white hover:bg-[#F2980C] transition-colors shadow"
+                      >
+                        <Shuffle className="w-4 h-4" />
+                        다음 개념어
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Error state */}
+              {feedbackState.status === 'error' && (
+                <div className="px-8 py-10 flex flex-col items-center gap-5">
+                  <button
+                    onClick={closeFeedback}
+                    className="absolute top-4 right-4 p-2 rounded-xl text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
+                    aria-label="닫기"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                  <div className="text-5xl">😅</div>
+                  <div className="text-center">
+                    <p className="text-xl font-black text-gray-800 mb-2">잠시 후 다시 시도해줘요!</p>
+                    <p className="text-sm text-gray-500 font-medium">네트워크 문제가 생겼어요. 걱정 마세요!</p>
+                  </div>
+                  <button
+                    onClick={handleAnalyze}
+                    className="flex items-center gap-2 px-6 py-3 rounded-xl bg-violet-500 text-white font-bold hover:bg-violet-600 transition-colors"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    다시 시도
+                  </button>
+                </div>
+              )}
+            </motion.div>
+          </div>
         )}
       </AnimatePresence>
 
